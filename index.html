@@ -1241,8 +1241,17 @@ function section(app,k){
  draw();
 }
 
-var PH={open:false,items:[],loading:false};
+var PH={open:false,mode:"foto",items:[],doc:null,loading:false,title:""};
 function b64(u){var t=atob(u.split(",")[1]),a=new Uint8Array(t.length);for(var i=0;i<t.length;i++)a[i]=t.charCodeAt(i);return a}
+function readDataUrl(file){return new Promise(function(res,rej){
+ var rd=new FileReader();rd.onerror=rej;rd.onload=function(){res(rd.result)};rd.readAsDataURL(file);
+})}
+function fmtBytes(n){
+ if(!n)return "";
+ if(n<1024)return n+" B";
+ if(n<1048576)return Math.round(n/102.4)/10+" KB";
+ return (Math.round(n/104857.6)/10)+" MB";
+}
 function shrink(file){return new Promise(function(res,rej){
  var rd=new FileReader();rd.onerror=rej;
  rd.onload=function(){var im=new Image();im.onerror=rej;
@@ -1273,14 +1282,33 @@ function makePdf(im){
  return new Blob(parts,{type:"application/pdf"});
 }
 function pdfMeta(){return S.allenamenti.filter(function(x){return x.id==="allenamenti-pdf"})[0]}
-async function openPdf(ids,title){
- var w=window.open("","_blank");toast("Preparo il PDF…");
- var r=await SB.from("entries").select("id,data").in("id",ids);
- if(r.error||!r.data||!r.data.length){if(w)w.close();alert("Non riesco a caricare il PDF: controlla la connessione.");return}
- var m={};r.data.forEach(function(x){m[x.id]=x.data});
+async function openPdf(m0){
+ var ids=(m0&&m0.ids)||[],title=(m0&&m0.title)||"Allenamento";
+ var isFile=(m0&&m0.kind==="file"&&m0.fileId);
+ var w=window.open("","_blank");toast(isFile?"Apro il file…":"Preparo il PDF…");
+ if(isFile){
+  var r=await SB.from("entries").select("id,data").eq("id",m0.fileId).single();
+  if(r.error||!r.data||!r.data.data||!r.data.data.dataUrl){if(w)w.close();alert("Non riesco a caricare il file: controlla la connessione.");return}
+  var fd=r.data.data;
+  var bytes=b64(fd.dataUrl);
+  var mime=fd.mime||"application/pdf";
+  var blob=new Blob([bytes],{type:mime});
+  var url=URL.createObjectURL(blob);
+  var fname=fd.name||(((title||"Allenamento").replace(/[\\\/:*?"<>|]+/g,"")||"Allenamento")+".pdf");
+  if(w&&mime==="application/pdf"){
+   w.location.href=url;
+  }else{
+   if(w)w.close();
+   var a=document.createElement("a");a.href=url;a.download=fname;document.body.append(a);a.click();a.remove();
+  }
+  return;
+ }
+ var r2=await SB.from("entries").select("id,data").in("id",ids);
+ if(r2.error||!r2.data||!r2.data.length){if(w)w.close();alert("Non riesco a caricare il PDF: controlla la connessione.");return}
+ var m={};r2.data.forEach(function(x){m[x.id]=x.data});
  var im=ids.filter(function(i){return m[i]}).map(function(i){return {b:b64(m[i].img),w:m[i].w,h:m[i].h}});
- var url=URL.createObjectURL(makePdf(im));
- if(w)w.location.href=url;else{var a=document.createElement("a");a.href=url;a.download=((title||"Allenamento").replace(/[\\\/:*?"<>|]+/g,"")||"Allenamento")+".pdf";document.body.append(a);a.click();a.remove()}
+ var url2=URL.createObjectURL(makePdf(im));
+ if(w)w.location.href=url2;else{var a2=document.createElement("a");a2.href=url2;a2.download=((title||"Allenamento").replace(/[\\\/:*?"<>|]+/g,"")||"Allenamento")+".pdf";document.body.append(a2);a2.click();a2.remove()}
 }
 async function addFiles(fl){
  var a=Array.prototype.slice.call(fl);
@@ -1289,19 +1317,98 @@ async function addFiles(fl){
  for(var i=0;i<a.length;i++){try{var r=await shrink(a[i]);r.id=null;PH.items.push(r)}catch(e){}}
  render();
 }
+async function pickDocFile(file){
+ if(!file)return;
+ if(file.size>12*1024*1024){alert("Il file supera il limite massimo di 12 MB.");return}
+ toast("Carico il file…");
+ try{
+  var dataUrl=await readDataUrl(file);
+  PH.doc={id:null,name:file.name,mime:file.type||"application/octet-stream",size:file.size,dataUrl:dataUrl};
+  if(!PH.title||!PH.title.trim()){
+   PH.title=file.name.replace(/\.[^.]+$/,"").slice(0,60);
+  }
+  render();
+ }catch(e){
+  alert("Errore durante la lettura del file.");
+ }
+}
+async function purgeAllAllenamentoAssets(keepIds){
+ var keepMap={};
+ (keepIds||[]).forEach(function(id){if(id)keepMap[id]=true});
+ var res=await SB.from("entries").select("id").eq("coll","foto");
+ if(!res.error&&Array.isArray(res.data)){
+  var toDel=res.data.map(function(row){return row.id}).filter(function(id){return !keepMap[id]});
+  if(toDel.length){
+   await SB.from("entries").delete().in("id",toDel);
+  }
+ }
+}
 async function editPdf(){
- var m0=pdfMeta(),ids=(m0&&m0.ids)||[];
- PH={open:true,items:[],loading:true,title:(m0&&m0.title)||""};render();
+ var m0=pdfMeta();
+ if(!m0)return;
+ if(m0.kind==="file"&&m0.fileId){
+  PH={open:true,mode:"file",items:[],doc:null,loading:true,title:m0.title||""};render();
+  var rf=await SB.from("entries").select("id,data").eq("id",m0.fileId).single();
+  if(rf.error||!rf.data){
+   PH={open:false,mode:"foto",items:[],doc:null,loading:false,title:""};
+   alert("Non riesco a caricare il file: controlla la connessione.");render();return;
+  }
+  var fd=rf.data.data||{};
+  PH.doc={id:m0.fileId,name:fd.name||m0.fileName||"Allenamento.pdf",mime:fd.mime||m0.mime||"application/pdf",size:fd.size||m0.size||0,dataUrl:fd.dataUrl};
+  PH.loading=false;render();
+  return;
+ }
+ var ids=m0.ids||[];
+ PH={open:true,mode:"foto",items:[],doc:null,loading:true,title:m0.title||""};render();
  var r=await SB.from("entries").select("id,data").in("id",ids);
- if(r.error){PH={open:false,items:[],loading:false};alert("Non riesco a caricare le foto: controlla la connessione.");render();return}
+ if(r.error){PH={open:false,mode:"foto",items:[],doc:null,loading:false,title:""};alert("Non riesco a caricare le foto: controlla la connessione.");render();return}
  var m={};r.data.forEach(function(x){m[x.id]=x.data});
  PH.items=ids.filter(function(i){return m[i]}).map(function(i){return {id:i,img:m[i].img,w:m[i].w,h:m[i].h}});
  PH.loading=false;render();
 }
 async function savePdf(){
- if(!navigator.onLine){alert("Serve la connessione per salvare le foto.");return}
- var m0=pdfMeta(),old=(m0&&m0.ids)||[],ids=[],up=[];
+ if(!navigator.onLine){alert("Serve la connessione per salvare l’allenamento.");return}
+ var m0=pdfMeta();
+ var oldIds=(m0&&m0.ids)||[];
+ var oldFileId=(m0&&m0.fileId)||null;
  toast("Salvataggio in corso…");
+
+ if(PH.mode==="file"){
+  if(!PH.doc||!PH.doc.dataUrl){alert("Seleziona prima un file (es. PDF).");return}
+  var fileId=PH.doc.id;
+  if(!fileId){
+   fileId="file-"+uid();
+   var rf=await SB.from("entries").upsert({
+    id:fileId,
+    coll:"foto",
+    data:{name:PH.doc.name,mime:PH.doc.mime,size:PH.doc.size,dataUrl:PH.doc.dataUrl}
+   });
+   if(rf.error){alert("Caricamento file non riuscito: "+rf.error.message);return}
+   PH.doc.id=fileId;
+  }
+  var prevToDel=oldIds.slice();
+  if(oldFileId&&oldFileId!==fileId)prevToDel.push(oldFileId);
+  if(prevToDel.length)await SB.from("entries").delete().in("id",prevToDel);
+  await purgeAllAllenamentoAssets([fileId]);
+
+  var titleVal=(PH.title||"").trim()||PH.doc.name.replace(/\.[^.]+$/,"")||"Allenamento";
+  db.collection("allenamenti").doc("allenamenti-pdf").set({
+   kind:"file",
+   fileId:fileId,
+   fileName:PH.doc.name,
+   mime:PH.doc.mime,
+   size:PH.doc.size,
+   ids:[],
+   ts:Date.now(),
+   by:me,
+   title:titleVal
+  }).catch(function(){});
+  PH={open:false,mode:"foto",items:[],doc:null,loading:false,title:""};
+  toast("File salvato ✓");render();
+  return;
+ }
+
+ var ids=[],up=[];
  for(var i=0;i<PH.items.length;i++){
   var it=PH.items[i];
   if(!it.id){
@@ -1311,41 +1418,100 @@ async function savePdf(){
   }
   ids.push(it.id);
  }
- var gone2=old.filter(function(x){return ids.indexOf(x)<0});
+ var gone2=oldIds.filter(function(x){return ids.indexOf(x)<0});
+ if(oldFileId)gone2.push(oldFileId);
  if(gone2.length)await SB.from("entries").delete().in("id",gone2);
- db.collection("allenamenti").doc("allenamenti-pdf").set({ids:ids,ts:Date.now(),by:me,title:(PH.title||"").trim()||"Allenamento"}).catch(function(){});
- PH={open:false,items:[],loading:false};
+ await purgeAllAllenamentoAssets(ids);
+
+ db.collection("allenamenti").doc("allenamenti-pdf").set({
+  kind:"foto",
+  ids:ids,
+  ts:Date.now(),
+  by:me,
+  title:(PH.title||"").trim()||"Allenamento"
+ }).catch(function(){});
+ PH={open:false,mode:"foto",items:[],doc:null,loading:false,title:""};
  toast("PDF salvato ✓");render();
 }
 async function delPdf(){
- if(!confirm("Eliminare il PDF e tutte le sue foto? Non si può annullare."))return;
- var m0=pdfMeta(),ids=(m0&&m0.ids)||[];
- var r=await SB.from("entries").delete().eq("coll","foto");
- if(r.error){alert("Eliminazione non riuscita: controlla la connessione.");return}
+ if(!confirm("Eliminare completamente l’allenamento (foto o file) dal database? Non si può annullare."))return;
+ if(!navigator.onLine){alert("Serve la connessione per eliminare completamente dal database.");return}
+ var m0=pdfMeta();
+ var toDel=((m0&&m0.ids)||[]).slice();
+ if(m0&&m0.fileId)toDel.push(m0.fileId);
+ if(toDel.length){
+  var r1=await SB.from("entries").delete().in("id",toDel);
+  if(r1.error){alert("Eliminazione non riuscita: controlla la connessione.");return}
+ }
+ var r2=await SB.from("entries").delete().eq("coll","foto");
+ if(r2.error){alert("Eliminazione non riuscita: controlla la connessione.");return}
+ var r3=await SB.from("entries").delete().eq("id","allenamenti-pdf");
+ if(r3.error){alert("Eliminazione metadati non riuscita: controlla la connessione.");return}
  db.collection("allenamenti").doc("allenamenti-pdf").delete().catch(function(){});
- PH={open:false,items:[],loading:false};gone();render();
+ PH={open:false,mode:"foto",items:[],doc:null,loading:false,title:""};gone();render();
 }
 function editor(app,exists){
- var f=el("input",{type:"file",accept:"image/*",multiple:"multiple",style:"display:none"});
- f.onchange=function(){if(f.files.length){addFiles(f.files)}f.value=""};
+ var fImg=el("input",{type:"file",accept:"image/*",multiple:"multiple",style:"display:none"});
+ fImg.onchange=function(){if(fImg.files.length){addFiles(fImg.files)}fImg.value=""};
+ var fDoc=el("input",{type:"file",accept:".pdf,application/pdf,.doc,.docx,.xls,.xlsx,.txt,image/*",style:"display:none"});
+ fDoc.onchange=function(){if(fDoc.files&&fDoc.files[0]){pickDocFile(fDoc.files[0])}fDoc.value=""};
+
  var ti=el("input",{type:"text",placeholder:"Allenamento",maxlength:"60"});ti.value=PH.title||"";ti.oninput=function(){PH.title=ti.value};
- var c=el("div",{class:"card"},[el("div",{class:"big"},exists?"Modifica il PDF":"Carica il tuo allenamento"),el("div",{class:"mu"},"Aggiungi le foto e poi salva: il PDF avrà una foto per pagina."),el("label",{},"Titolo del PDF"),ti,el("div",{style:"height:10px"}),el("button",{onclick:function(){f.click()}},"＋ Aggiungi foto"),f]);
- if(PH.loading)c.append(el("div",{class:"mu",style:"margin-top:10px"},"Caricamento foto…"));
- var g=el("div",{class:"thumbs"});
- PH.items.forEach(function(it,i){g.append(el("div",{class:"thb"},[el("img",{src:it.img}),el("button",{class:"x",onclick:function(){PH.items.splice(i,1);render()}},"×")]))});
- c.append(g);
- if(PH.items.length)c.append(el("div",{class:"tag",style:"margin-top:8px"},PH.items.length+" foto"),el("div",{style:"height:8px"}),el("button",{onclick:savePdf},exists?"Salva PDF":"Crea PDF"));
- if(exists)c.append(el("button",{class:"link",style:"margin-top:6px",onclick:function(){PH={open:false,items:[],loading:false};render()}},"Annulla"));
+ var modeSeg=el("div",{class:"tseg",style:"margin-bottom:10px"},[
+  el("button",{class:PH.mode==="foto"?"on":"",onclick:function(){PH.mode="foto";render()}},"📷 Da foto (crea PDF)"),
+  el("button",{class:PH.mode==="file"?"on":"",onclick:function(){PH.mode="file";render()}},"📎 Carica file (PDF / doc)")
+ ]);
+ var c=el("div",{class:"card"},[
+  el("div",{class:"big"},exists?"Modifica allenamento":"Carica il tuo allenamento"),
+  el("div",{class:"mu"},PH.mode==="foto"?"Aggiungi le foto e poi salva: il PDF avrà una foto per pagina.":"Carica direttamente un file PDF o un documento dal dispositivo."),
+  modeSeg,
+  el("label",{},"Titolo"),
+  ti,
+  el("div",{style:"height:10px"})
+ ]);
+ if(PH.loading)c.append(el("div",{class:"mu",style:"margin-top:10px"},"Caricamento in corso…"));
+
+ if(PH.mode==="foto"){
+  c.append(el("button",{onclick:function(){fImg.click()}},"＋ Aggiungi foto"),fImg);
+  var g=el("div",{class:"thumbs"});
+  PH.items.forEach(function(it,i){g.append(el("div",{class:"thb"},[el("img",{src:it.img}),el("button",{class:"x",onclick:function(){PH.items.splice(i,1);render()}},"×")]))});
+  c.append(g);
+  if(PH.items.length)c.append(el("div",{class:"tag",style:"margin-top:8px"},PH.items.length+" foto"),el("div",{style:"height:8px"}),el("button",{onclick:savePdf},exists?"Salva modifiche":"Crea PDF"));
+ }else{
+  c.append(el("button",{onclick:function(){fDoc.click()}},PH.doc?"🔄 Cambia file":"📎 Scegli file (PDF, DOC…)"),fDoc);
+  if(PH.doc){
+   c.append(el("div",{class:"note",style:"margin-top:10px;display:flex;justify-content:space-between;align-items:center;gap:8px"},[
+    el("div",{style:"min-width:0;overflow:hidden;text-overflow:ellipsis"},[
+     el("strong",{},"📄 "+PH.doc.name),
+     PH.doc.size?el("div",{class:"tag"},fmtBytes(PH.doc.size)):""
+    ]),
+    el("button",{class:"del",style:"flex-shrink:0",onclick:function(){PH.doc=null;render()}},"Rimuovi")
+   ]));
+   c.append(el("div",{style:"height:8px"}),el("button",{onclick:savePdf},exists?"Salva modifiche":"Salva file"));
+  }
+ }
+ if(exists)c.append(el("button",{class:"link",style:"margin-top:6px",onclick:function(){PH={open:false,mode:"foto",items:[],doc:null,loading:false,title:""};render()}},"Annulla"));
  app.append(c);
 }
 function pdfSection(app){
  var m0=pdfMeta(),ids=(m0&&m0.ids)||[];
+ var isFile=!!(m0&&m0.kind==="file"&&m0.fileId);
+ var hasContent=isFile||ids.length>0;
  app.append(el("h2",{},"Allenamento"));
- if(ids.length){
-  app.append(el("div",{class:"card"},[el("div",{class:"big"},"📄 "+(m0.title||"Allenamento")),el("div",{class:"mu"},ids.length+" foto · aggiornato il "+when(m0.ts)),el("div",{style:"height:10px"}),el("button",{onclick:function(){openPdf(ids,m0.title)}},"Apri PDF"),
-   admin?el("div",{style:"display:flex;gap:10px;margin-top:8px"},[el("button",{class:"sec2",onclick:editPdf},"Modifica"),el("button",{class:"sec2 red",onclick:delPdf},"Elimina")]):""]));
- }else if(!admin)app.append(el("div",{class:"mu"},"Nessun PDF disponibile."));
- if(admin&&(PH.open||!ids.length))editor(app,ids.length>0);
+ if(hasContent){
+  var subInfo=isFile
+   ?("File: "+(m0.fileName||"Documento")+(m0.size?" ("+fmtBytes(m0.size)+")":"")+" · aggiornato il "+when(m0.ts))
+   :(ids.length+" foto · aggiornato il "+when(m0.ts));
+  var openLabel=(isFile&&m0.mime!=="application/pdf")?"Scarica file":"Apri PDF";
+  app.append(el("div",{class:"card"},[
+   el("div",{class:"big"},"📄 "+(m0.title||"Allenamento")),
+   el("div",{class:"mu"},subInfo),
+   el("div",{style:"height:10px"}),
+   el("button",{onclick:function(){openPdf(m0)}},openLabel),
+   admin?el("div",{style:"display:flex;gap:10px;margin-top:8px"},[el("button",{class:"sec2",onclick:editPdf},"Modifica"),el("button",{class:"sec2 red",onclick:delPdf},"Elimina")]):""
+  ]));
+ }else if(!admin)app.append(el("div",{class:"mu"},"Nessun allenamento disponibile."));
+ if(admin&&(PH.open||!hasContent))editor(app,hasContent);
 }
 var LAV="",LS=null,DL=null;
 function parseRip(t){
